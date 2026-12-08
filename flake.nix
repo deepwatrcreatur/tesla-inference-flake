@@ -129,6 +129,41 @@
             echo "Exercising CUDA compiler pinning spike with llama-cpp-tesla-ci: $llama_cpp_tesla_ci"
             touch $out
           '';
+
+          # Evaluate a NixOS configuration with the Ollama service enabled.
+          # Catches module evaluation errors (options, systemd unit wiring)
+          # without a slow CUDA build; the toplevel is never built.
+          module-ollama-eval =
+            let
+              nixos = nixpkgs.lib.nixosSystem {
+                inherit system;
+                modules = [
+                  self.nixosModules.tesla-inference
+                  {
+                    boot.loader.grub.enable = false;
+                    fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+                    system.stateVersion = "25.05";
+                    nixpkgs.config.allowUnfree = true;
+                    tesla-inference = {
+                      enable = true;
+                      gpu = "P40";
+                      ollama = {
+                        enable = true;
+                        # WHY: the GPU-mapped default package lives behind this
+                        # flake's overlays, which this plain-nixpkgs check does
+                        # not apply; any package works to exercise the module.
+                        package = pkgs.ollama;
+                      };
+                    };
+                  }
+                ];
+              };
+            in
+            pkgs.runCommand "check-module-ollama-eval" { } ''
+              echo "tesla-inference module with ollama.enable evaluates:"
+              echo "${nixos.config.system.build.toplevel.drvPath}"
+              touch $out
+            '';
         };
       }
     ) // {
