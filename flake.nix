@@ -161,18 +161,18 @@
               ollama = nixos.config.systemd.services.ollama;
               devices = [ "sys-module-nvidia.device" "sys-module-nvidia_uvm.device" ];
               units = map (d: nixos.config.systemd.units.${d}) devices;
+              retrigger = nixos.config.systemd.services.ollama-nvidia-udev-retrigger;
             in
             # INVARIANT: Ollama orders after the NVIDIA module device units and
             # udev tags those module uevents, or the boot-time GPU race returns.
             assert nixpkgs.lib.all (d: builtins.elem d ollama.after && builtins.elem d ollama.wants) devices;
             assert nixpkgs.lib.all (u: u.overrideStrategy == "asDropin") units;
             # INVARIANT: a live switch re-triggers already-loaded modules before Ollama.
-            assert (let r = nixos.config.systemd.services.ollama-nvidia-udev-retrigger; in
-              builtins.elem "ollama.service" r.before
-              && nixpkgs.lib.hasInfix "udevadm trigger" r.serviceConfig.ExecStart
-              && r.restartTriggers != [ ]);
+            assert (builtins.elem "ollama.service" retrigger.before && retrigger.restartTriggers != [ ]);
             assert nixpkgs.lib.hasInfix ''KERNEL=="nvidia|nvidia_uvm", TAG+="systemd"'' nixos.config.services.udev.extraRules;
             pkgs.runCommand "check-module-ollama-eval" { } ''
+              grep -q 'udevadm trigger --action=change "$m"' ${retrigger.serviceConfig.ExecStart}
+              if grep -q -- '--settle' ${retrigger.serviceConfig.ExecStart}; then echo "retrigger must not --settle"; exit 1; fi
               for f in ${nixpkgs.lib.concatMapStringsSep " " (d: "${nixos.config.systemd.units.${d}.unit}/${d}") devices}; do
                 grep -qx 'JobRunningTimeoutSec=30' "$f" || { echo "$f: missing timeout"; exit 1; }
               done

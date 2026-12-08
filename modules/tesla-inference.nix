@@ -282,11 +282,19 @@ in
       after = [ "systemd-udevd.service" ];
       before = [ "ollama.service" ];
       restartTriggers = [ nvidiaUdevRule ];
-      unitConfig.ConditionPathExists = "/sys/module/nvidia_uvm";
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${config.systemd.package}/bin/udevadm trigger --action=change --settle /sys/module/nvidia /sys/module/nvidia_uvm";
+        # WHY: trigger each loaded module on its own (nvidia may be loaded
+        # before nvidia_uvm), and skip --settle: a stalled udev queue must not
+        # hold Ollama past gpuDeviceWaitTimeout, which bounds the device jobs.
+        ExecStart = pkgs.writeShellScript "ollama-nvidia-udev-retrigger" ''
+          for m in /sys/module/nvidia /sys/module/nvidia_uvm; do
+            if [ -e "$m" ]; then
+              ${config.systemd.package}/bin/udevadm trigger --action=change "$m"
+            fi
+          done
+        '';
       };
     };
     # WHY: Wants= on a device that never appears (broken driver) blocks only
