@@ -289,7 +289,9 @@ which turns them into `sys-module-nvidia.device` and
 run the rules that create `/dev/nvidia*`, and `ollama.service` orders after
 them (`Wants=` + `After=`). Tune or disable the wait with
 `tesla-inference.ollama.gpuDeviceWaitTimeout` (seconds, default `30`, `0`
-disables); it sets the device units' job timeout. On timeout Ollama starts
+disables); it sets the device units' job timeout. On a live
+`nixos-rebuild switch`, `ollama-nvidia-udev-retrigger.service` re-sends the
+already-loaded modules' uevents so the new tag applies without a reboot. On timeout Ollama starts
 anyway and falls back to CPU-only, so a broken driver never blocks the
 service.
 

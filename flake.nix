@@ -166,6 +166,11 @@
             # udev tags those module uevents, or the boot-time GPU race returns.
             assert nixpkgs.lib.all (d: builtins.elem d ollama.after && builtins.elem d ollama.wants) devices;
             assert nixpkgs.lib.all (u: u.overrideStrategy == "asDropin") units;
+            # INVARIANT: a live switch re-triggers already-loaded modules before Ollama.
+            assert (let r = nixos.config.systemd.services.ollama-nvidia-udev-retrigger; in
+              builtins.elem "ollama.service" r.before
+              && nixpkgs.lib.hasInfix "udevadm trigger" r.serviceConfig.ExecStart
+              && r.restartTriggers != [ ]);
             assert nixpkgs.lib.hasInfix ''KERNEL=="nvidia|nvidia_uvm", TAG+="systemd"'' nixos.config.services.udev.extraRules;
             pkgs.runCommand "check-module-ollama-eval" { } ''
               for f in ${nixpkgs.lib.concatMapStringsSep " " (d: "${nixos.config.systemd.units.${d}.unit}/${d}") devices}; do

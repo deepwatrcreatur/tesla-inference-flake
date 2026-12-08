@@ -39,6 +39,9 @@ let
     "sys-module-nvidia_uvm.device"
   ];
   waitForNvidia = cfg.ollama.enable && cfg.ollama.gpuDeviceWaitTimeout > 0;
+  nvidiaUdevRule = ''
+    SUBSYSTEM=="module", KERNEL=="nvidia|nvidia_uvm", TAG+="systemd"
+  '';
 in
 {
   options.tesla-inference = {
@@ -268,9 +271,24 @@ in
     # Open firewall port if needed (check IPv4, IPv6, and hostname loopback forms)
     networking.firewall.allowedTCPPorts = lib.mkIf (cfg.ollama.enable && !(lib.elem cfg.ollama.host [ "127.0.0.1" "::1" "localhost" ])) [ cfg.ollama.port ];
 
-    services.udev.extraRules = lib.mkIf waitForNvidia ''
-      SUBSYSTEM=="module", KERNEL=="nvidia|nvidia_uvm", TAG+="systemd"
-    '';
+    services.udev.extraRules = lib.mkIf waitForNvidia nvidiaUdevRule;
+    # GOTCHA: udev applies a new rule only to new events. On a live switch the
+    # NVIDIA modules are already loaded, so their device units would stay
+    # inactive and every Ollama restart would wait out the timeout until the
+    # next boot. Re-trigger the two module events when the rule changes.
+    systemd.services.ollama-nvidia-udev-retrigger = lib.mkIf waitForNvidia {
+      description = "Apply the systemd udev tag to already-loaded NVIDIA modules";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "systemd-udevd.service" ];
+      before = [ "ollama.service" ];
+      restartTriggers = [ nvidiaUdevRule ];
+      unitConfig.ConditionPathExists = "/sys/module/nvidia_uvm";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${config.systemd.package}/bin/udevadm trigger --action=change --settle /sys/module/nvidia /sys/module/nvidia_uvm";
+      };
+    };
     # WHY: Wants= on a device that never appears (broken driver) blocks only
     # until the device job times out; then Ollama starts CPU-only.
     systemd.units = lib.mkIf waitForNvidia (
