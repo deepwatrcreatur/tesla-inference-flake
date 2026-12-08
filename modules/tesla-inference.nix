@@ -28,25 +28,17 @@ let
   gpuArchitectures = teslaLib.getArchitectures cfg.gpu;
 
   # WHY: Ollama discovers GPUs once at startup and caches the result. The
-  # NVIDIA kernel module loads via udev PCI modalias during boot, so
-  # /dev/nvidia* nodes can appear after ollama.service starts (the unit only
-  # has After=network.target), permanently pinning inference to CPU until the
-  # service is restarted. Wait briefly for the nodes; on timeout, warn and
-  # start anyway so a broken driver degrades to CPU-only as before.
-  waitForNvidiaScript = pkgs.writeShellApplication {
-    name = "ollama-wait-for-nvidia";
-    text = ''
-      deadline=$((SECONDS + ${toString cfg.ollama.gpuDeviceWaitTimeout}))
-      while [ "$SECONDS" -lt "$deadline" ]; do
-        if [ -c /dev/nvidiactl ] && [ -c /dev/nvidia-uvm ]; then
-          echo "ollama-wait-for-nvidia: NVIDIA device nodes ready"
-          exit 0
-        fi
-        sleep 1
-      done
-      echo "ollama-wait-for-nvidia: /dev/nvidiactl and /dev/nvidia-uvm did not appear within ${toString cfg.ollama.gpuDeviceWaitTimeout}s; starting Ollama anyway (CPU-only)" >&2
-    '';
-  };
+  # NVIDIA kernel modules load via udev PCI modalias during boot, so
+  # /dev/nvidia* nodes can appear after ollama.service starts, pinning
+  # inference to CPU until a restart. NixOS's nvidia udev rules create the
+  # nodes (RUN+= mknod) on the `nvidia` and `nvidia_uvm` module uevents; tag
+  # those events for systemd so they become sys-module-*.device units, which
+  # turn active only after udev has run those rules. Ollama orders after them.
+  nvidiaDeviceUnits = [
+    "sys-module-nvidia.device"
+    "sys-module-nvidia_uvm.device"
+  ];
+  waitForNvidia = cfg.ollama.enable && cfg.ollama.gpuDeviceWaitTimeout > 0;
 in
 {
   options.tesla-inference = {
@@ -137,12 +129,14 @@ in
         type = lib.types.ints.unsigned;
         default = 30;
         description = ''
-          Seconds to wait for NVIDIA device nodes (/dev/nvidiactl and
-          /dev/nvidia-uvm) before starting Ollama. Ollama discovers GPUs only
-          once at startup; without this wait, a boot-time race with NVIDIA
-          kernel module loading leaves Ollama CPU-only until it is restarted.
-          On timeout Ollama starts anyway (falling back to CPU-only). Set to
-          0 to disable the wait.
+          Seconds to wait for the NVIDIA kernel modules (`nvidia`,
+          `nvidia_uvm`) and their device nodes before starting Ollama.
+          Ollama discovers GPUs only once at startup; without this wait, a
+          boot-time race with NVIDIA module loading leaves Ollama CPU-only
+          until it is restarted. Ollama orders after the modules'
+          `sys-module-*.device` units; this sets their job timeout. On
+          timeout Ollama starts anyway (falling back to CPU-only). Set to 0
+          to disable the wait.
         '';
       };
     };
@@ -274,10 +268,26 @@ in
     # Open firewall port if needed (check IPv4, IPv6, and hostname loopback forms)
     networking.firewall.allowedTCPPorts = lib.mkIf (cfg.ollama.enable && !(lib.elem cfg.ollama.host [ "127.0.0.1" "::1" "localhost" ])) [ cfg.ollama.port ];
 
+    services.udev.extraRules = lib.mkIf waitForNvidia ''
+      SUBSYSTEM=="module", KERNEL=="nvidia|nvidia_uvm", TAG+="systemd"
+    '';
+    # WHY: Wants= on a device that never appears (broken driver) blocks only
+    # until the device job times out; then Ollama starts CPU-only.
+    systemd.units = lib.mkIf waitForNvidia (
+      lib.genAttrs nvidiaDeviceUnits (_: {
+        overrideStrategy = "asDropin";
+        text = ''
+          [Unit]
+          JobRunningTimeoutSec=${toString cfg.ollama.gpuDeviceWaitTimeout}
+        '';
+      })
+    );
+
     # Model storage configuration
     systemd.services.ollama = lib.mkIf cfg.ollama.enable {
       environment.HOME = lib.mkForce cfg.ollama.modelsPath;
-      preStart = lib.mkIf (cfg.ollama.gpuDeviceWaitTimeout > 0) (lib.getExe waitForNvidiaScript);
+      wants = lib.mkIf waitForNvidia nvidiaDeviceUnits;
+      after = lib.mkIf waitForNvidia nvidiaDeviceUnits;
       serviceConfig = {
         ReadWritePaths = lib.mkForce [ cfg.ollama.modelsPath ];
         WorkingDirectory = lib.mkForce cfg.ollama.modelsPath;

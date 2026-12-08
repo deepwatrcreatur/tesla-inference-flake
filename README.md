@@ -283,10 +283,15 @@ monitoring.enable = true;
 Ollama discovers GPUs only once at startup. The NVIDIA kernel module loads
 via udev during boot, so `/dev/nvidia*` nodes may not exist yet when
 `ollama.service` starts — leaving Ollama CPU-only until it is restarted.
-The module waits for the device nodes before starting Ollama; tune or
-disable with `tesla-inference.ollama.gpuDeviceWaitTimeout` (seconds,
-default `30`, `0` disables). On timeout Ollama starts anyway and falls back
-to CPU-only, so a broken driver never blocks the service.
+The module tags the `nvidia` and `nvidia_uvm` module uevents for systemd,
+which turns them into `sys-module-nvidia.device` and
+`sys-module-nvidia_uvm.device`. Those units go active only after udev has
+run the rules that create `/dev/nvidia*`, and `ollama.service` orders after
+them (`Wants=` + `After=`). Tune or disable the wait with
+`tesla-inference.ollama.gpuDeviceWaitTimeout` (seconds, default `30`, `0`
+disables); it sets the device units' job timeout. On timeout Ollama starts
+anyway and falls back to CPU-only, so a broken driver never blocks the
+service.
 
 ### Multi-GPU Configuration
 
