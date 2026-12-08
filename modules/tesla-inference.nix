@@ -26,6 +26,27 @@ let
   teslaLib = import ../lib { inherit lib; };
   allowedCudaArchitectures = lib.flatten (lib.attrValues teslaLib.teslaArchitectures);
   gpuArchitectures = teslaLib.getArchitectures cfg.gpu;
+
+  # WHY: Ollama discovers GPUs once at startup and caches the result. The
+  # NVIDIA kernel module loads via udev PCI modalias during boot, so
+  # /dev/nvidia* nodes can appear after ollama.service starts (the unit only
+  # has After=network.target), permanently pinning inference to CPU until the
+  # service is restarted. Wait briefly for the nodes; on timeout, warn and
+  # start anyway so a broken driver degrades to CPU-only as before.
+  waitForNvidiaScript = pkgs.writeShellApplication {
+    name = "ollama-wait-for-nvidia";
+    text = ''
+      deadline=$((SECONDS + ${toString cfg.ollama.gpuDeviceWaitTimeout}))
+      while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -c /dev/nvidiactl ] && [ -c /dev/nvidia-uvm ]; then
+          echo "ollama-wait-for-nvidia: NVIDIA device nodes ready"
+          exit 0
+        fi
+        sleep 1
+      done
+      echo "ollama-wait-for-nvidia: /dev/nvidiactl and /dev/nvidia-uvm did not appear within ${toString cfg.ollama.gpuDeviceWaitTimeout}s; starting Ollama anyway (CPU-only)" >&2
+    '';
+  };
 in
 {
   options.tesla-inference = {
@@ -110,6 +131,19 @@ in
         type = lib.types.attrsOf lib.types.str;
         default = { };
         description = "Additional environment variables for Ollama";
+      };
+
+      gpuDeviceWaitTimeout = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 30;
+        description = ''
+          Seconds to wait for NVIDIA device nodes (/dev/nvidiactl and
+          /dev/nvidia-uvm) before starting Ollama. Ollama discovers GPUs only
+          once at startup; without this wait, a boot-time race with NVIDIA
+          kernel module loading leaves Ollama CPU-only until it is restarted.
+          On timeout Ollama starts anyway (falling back to CPU-only). Set to
+          0 to disable the wait.
+        '';
       };
     };
 
@@ -243,6 +277,7 @@ in
     # Model storage configuration
     systemd.services.ollama = lib.mkIf cfg.ollama.enable {
       environment.HOME = lib.mkForce cfg.ollama.modelsPath;
+      preStart = lib.mkIf (cfg.ollama.gpuDeviceWaitTimeout > 0) (lib.getExe waitForNvidiaScript);
       serviceConfig = {
         ReadWritePaths = lib.mkForce [ cfg.ollama.modelsPath ];
         WorkingDirectory = lib.mkForce cfg.ollama.modelsPath;
