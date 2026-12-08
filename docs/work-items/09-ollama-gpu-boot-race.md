@@ -1,7 +1,7 @@
 # 09 - Ollama GPU discovery loses boot-time race with NVIDIA driver
 
-Status: `in-progress`
-Branch: `fix/ollama-gpu-boot-race`
+Status: `done`
+Branch: `fix/ollama-gpu-boot-race` (#29), `fix/ollama-nvidia-device-units`
 
 ## Problem
 
@@ -25,8 +25,24 @@ is genuinely broken). Timeout configurable via a new
 `tesla-inference.ollama.gpuDeviceWaitTimeout` option (default 30s, 0
 disables).
 
+### Follow-up: systemd device units instead of polling
+
+The first fix polled for the nodes in `preStart`. It now uses systemd
+ordering: a udev rule tags the `nvidia` and `nvidia_uvm` module uevents
+(`SUBSYSTEM=="module"`) with `TAG+="systemd"`, creating
+`sys-module-nvidia.device` and `sys-module-nvidia_uvm.device`. systemd marks
+a device active only after udev finishes its event, including the NixOS
+`RUN+=` rules that `mknod` `/dev/nvidiactl` and `/dev/nvidia-uvm`, so
+`Wants=` + `After=` on both units replaces the loop. Both modules are
+waited on because their uevents are siblings and udev may process them in
+parallel. `gpuDeviceWaitTimeout` keeps its meaning by setting
+`JobRunningTimeoutSec=` on the device units (drop-in); `Wants=` lets Ollama
+start CPU-only if the job times out. Verified on emerald: with the rule,
+both units show `active (plugged)` for `/sys/module/nvidia{,_uvm}`.
+
 ## Validation
 
-- New flake check evaluating a NixOS configuration with
-  `tesla-inference.ollama.enable = true` (evaluation only, no build).
+- `checks.module-ollama-eval` evaluates a NixOS configuration with
+  `tesla-inference.ollama.enable = true` and asserts the udev tag, Ollama's
+  ordering on both device units, and the drop-in timeout.
 - `nix flake check`.

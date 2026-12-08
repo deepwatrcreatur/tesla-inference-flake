@@ -158,8 +158,19 @@
                   }
                 ];
               };
+              ollama = nixos.config.systemd.services.ollama;
+              devices = [ "sys-module-nvidia.device" "sys-module-nvidia_uvm.device" ];
+              units = map (d: nixos.config.systemd.units.${d}) devices;
             in
+            # INVARIANT: Ollama orders after the NVIDIA module device units and
+            # udev tags those module uevents, or the boot-time GPU race returns.
+            assert nixpkgs.lib.all (d: builtins.elem d ollama.after && builtins.elem d ollama.wants) devices;
+            assert nixpkgs.lib.all (u: u.overrideStrategy == "asDropin") units;
+            assert nixpkgs.lib.hasInfix ''KERNEL=="nvidia|nvidia_uvm", TAG+="systemd"'' nixos.config.services.udev.extraRules;
             pkgs.runCommand "check-module-ollama-eval" { } ''
+              for f in ${nixpkgs.lib.concatMapStringsSep " " (d: "${nixos.config.systemd.units.${d}.unit}/${d}") devices}; do
+                grep -qx 'JobRunningTimeoutSec=30' "$f" || { echo "$f: missing timeout"; exit 1; }
+              done
               echo "tesla-inference module with ollama.enable evaluates:"
               # WHY: discard string context so the check only evaluates the system;
               # keeping it would make this check build the whole NixOS closure.
