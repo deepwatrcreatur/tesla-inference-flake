@@ -161,7 +161,9 @@
             in
             pkgs.runCommand "check-module-ollama-eval" { } ''
               echo "tesla-inference module with ollama.enable evaluates:"
-              echo "${nixos.config.system.build.toplevel.drvPath}"
+              # WHY: discard string context so the check only evaluates the system;
+              # keeping it would make this check build the whole NixOS closure.
+              echo "${builtins.unsafeDiscardStringContext nixos.config.system.build.toplevel.drvPath}"
               touch $out
             '';
         };
