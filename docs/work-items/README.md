@@ -18,6 +18,7 @@ Highest value first:
 6. `06-option-validation-assertions.md` - done
 7. `07-vllm-package-scope-evaluation.md` - done
 8. `08-p40-retirement-threshold.md` - done
+9. `09-ollama-gpu-boot-race.md` - in-progress
 
 ## Status Model
 
